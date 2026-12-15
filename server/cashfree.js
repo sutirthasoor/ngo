@@ -13,12 +13,23 @@ const pgHeaders = () => ({
   'x-client-id': process.env.CASHFREE_PG_APP_ID,
   'x-client-secret': process.env.CASHFREE_PG_SECRET,
 });
-const poHeaders = () => ({
-  'Content-Type': 'application/json',
-  'x-api-version': '2024-01-01',
-  'x-client-id': process.env.CASHFREE_PAYOUT_CLIENT_ID,
-  'x-client-secret': process.env.CASHFREE_PAYOUT_SECRET,
-});
+// Payouts 2FA: if CASHFREE_PAYOUT_PUBLIC_KEY is set, sign every call (x-cf-signature) instead of relying on IP whitelisting
+const cfSignature = () => {
+  const pem = (process.env.CASHFREE_PAYOUT_PUBLIC_KEY || '').replace(/\\n/g, '\n').trim();
+  if (!pem) return null;
+  const data = `${process.env.CASHFREE_PAYOUT_CLIENT_ID}.${Math.floor(Date.now() / 1000)}`;
+  return crypto.publicEncrypt({ key: pem, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING }, Buffer.from(data)).toString('base64');
+};
+const poHeaders = () => {
+  const sig = cfSignature();
+  return {
+    'Content-Type': 'application/json',
+    'x-api-version': '2024-01-01',
+    'x-client-id': process.env.CASHFREE_PAYOUT_CLIENT_ID,
+    'x-client-secret': process.env.CASHFREE_PAYOUT_SECRET,
+    ...(sig ? { 'x-cf-signature': sig } : {}),
+  };
+};
 const call = async (url, opts) => {
   const r = await fetch(url, opts);
   const data = await r.json().catch(() => ({}));
