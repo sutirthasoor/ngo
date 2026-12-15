@@ -30,6 +30,16 @@ const poHeaders = () => {
     ...(sig ? { 'x-cf-signature': sig } : {}),
   };
 };
+// Payout calls go through a static-IP proxy when PAYOUT_PROXY_URL is set (so Cashfree sees a fixed, whitelisted IP)
+let proxyAgent = null;
+const callPO = async (url, opts) => {
+  if (!process.env.PAYOUT_PROXY_URL) return call(url, opts);
+  const { fetch: ufetch, ProxyAgent } = require('undici');
+  proxyAgent = proxyAgent || new ProxyAgent(process.env.PAYOUT_PROXY_URL);
+  const r = await ufetch(url, { ...opts, dispatcher: proxyAgent });
+  const data = await r.json().catch(() => ({}));
+  return { ok: r.ok, status: r.status, data };
+};
 const call = async (url, opts) => {
   const r = await fetch(url, opts);
   const data = await r.json().catch(() => ({}));
@@ -152,7 +162,7 @@ router.post('/api/payouts/transfer', express.json(), requireAdmin, async (req, r
         ...(phone ? { beneficiary_contact_details: { beneficiary_phone: String(phone).replace(/\D/g, '').slice(-10), ...(email ? { beneficiary_email: email } : {}) } } : {}),
       },
     };
-    const r = await call(`${PO}/transfers`, { method: 'POST', headers: poHeaders(), body: JSON.stringify(body) });
+    const r = await callPO(`${PO}/transfers`, { method: 'POST', headers: poHeaders(), body: JSON.stringify(body) });
     // Duplicate transfer_id = already submitted earlier (idempotent retry)
     if (!r.ok && r.data.code !== 'transfer_id_already_exists') return res.status(r.status).json({ success: false, message: r.data.message || 'Payout failed', details: r.data });
     res.json({ success: true, transferId: body.transfer_id, status: r.data.status || 'RECEIVED', cfTransferId: r.data.cf_transfer_id });
@@ -160,8 +170,15 @@ router.post('/api/payouts/transfer', express.json(), requireAdmin, async (req, r
 });
 
 router.get('/api/payouts/status/:id', requireAdmin, async (req, res) => {
-  const r = await call(`${PO}/transfers?transfer_id=${encodeURIComponent(req.params.id)}`, { headers: poHeaders() });
+  const r = await callPO(`${PO}/transfers?transfer_id=${encodeURIComponent(req.params.id)}`, { headers: poHeaders() });
   res.status(r.ok ? 200 : r.status).json(r.data);
+});
+
+router.get('/api/payouts/my-ip', requireAdmin, async (req, res) => {
+  try {
+    const r = await callPO('https://api.ipify.org?format=json', {});
+    res.json({ viaProxy: !!process.env.PAYOUT_PROXY_URL, ip: r.data.ip });
+  } catch (e) { res.status(500).json({ message: e.message }); }
 });
 
 module.exports = router;
